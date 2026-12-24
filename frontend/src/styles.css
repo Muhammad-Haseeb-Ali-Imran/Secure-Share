@@ -469,6 +469,14 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .dialog-icon.danger { background: var(--danger-soft); color: var(--danger); }
 .dialog h3 { font-size: 1.1rem; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.7rem; }
+.tamper-dialog { width: min(490px, calc(100% - 2rem)); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+.tamper-details { display: grid; gap: 0.65rem; padding: 0.85rem 0.95rem; border-radius: 12px; background: var(--danger-soft); border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent); }
+.tamper-row { display: grid; gap: 0.12rem; font-size: 0.86rem; }
+.tamper-row strong { color: var(--danger); font-weight: 600; }
+.frow.tampered { background: color-mix(in srgb, var(--danger-soft) 45%, transparent); }
+.fcard.tampered { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.ftitle { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
+.ftitle .pill.bad { margin-left: 0; flex: none; }
 
 /* ---------- motion and interaction polish ---------- */
 .side, .mobilebar, .vault, .panel, .timeline, .upload, .drawer, .dialog, .auth-form, .hashbox, .share-form, .user-chip, .conn {

@@ -290,6 +290,32 @@ def test_tamper_and_truncation_detected(tmp_path):
         list(decrypt_stream(str(enc)))
 
 
+def test_tampered_download_returns_integrity_error_and_audits(client, alice):
+    before = set(os.listdir(settings.upload_dir))
+    data = os.urandom(MB + 100)  # 2 segments
+    rec = upload(client, alice, data, "secret.pdf")
+    added = set(os.listdir(settings.upload_dir)) - before
+    assert len(added) == 1
+    enc_path = os.path.join(settings.upload_dir, next(iter(added)))
+    raw = bytearray(open(enc_path, "rb").read())
+    raw[-10] ^= 0xFF  # tamper inside segment 2 (index 1)
+    with open(enc_path, "wb") as f:
+        f.write(raw)
+
+    r = client.get(f"/files/{rec['id']}", headers=alice)
+    assert r.status_code == 500
+    body = r.json()
+    assert body["code"] == "INTEGRITY_FAILED"
+    assert body["reason"] == "auth_failed"
+    assert body["segment"] == 1
+    assert "Integrity check failed" in body["detail"]
+
+    logs = client.get("/transfers", headers=alice).json()
+    dl_logs = [x for x in logs if x["action"] == "download" and x["file_id"] == rec["id"]]
+    assert dl_logs and dl_logs[0]["status"] == "failed"
+    assert "integrity check failed" in (dl_logs[0]["detail"] or "")
+
+
 def test_encrypt_exact_multiple_and_tiny(tmp_path):
     for size in (1, MB, 2 * MB):
         src, enc = tmp_path / "p", tmp_path / "e"

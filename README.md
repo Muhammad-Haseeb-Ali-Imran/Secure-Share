@@ -4,6 +4,8 @@
 
 **Encrypted, resumable, audited file sharing for trusted LANs.**
 
+🔗 **Live Demo:** [secureshare-portal.vercel.app](https://secureshare-portal.vercel.app)
+
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React_18-61DAFB?logo=react&logoColor=black)

@@ -31,6 +31,8 @@ export default function Files({ me }) {
   const [busy, setBusy] = useState({});
   const [openId, setOpenId] = useState(null);
   const [verified, setVerified] = useState(() => new Set());
+  const [tampered, setTampered] = useState(() => ({}));
+  const [integrityAlert, setIntegrityAlert] = useState(null);
   const [dragging, setDragging] = useState(false);
   const uploadStates = useRef({});
   const inputRef = useRef();
@@ -124,10 +126,24 @@ export default function Files({ me }) {
     try {
       const { verified: ok } = await api.downloadFile(f, (p) => setBusy((b) => ({ ...b, [f.id]: p })));
       if (ok) setVerified((s) => new Set(s).add(f.id));
+      setTampered((prev) => {
+        if (!prev[f.id]) return prev;
+        const { [f.id]: _, ...rest } = prev;
+        return rest;
+      });
       toast.ok(ok ? `${f.original_name} downloaded. Fingerprint matches.` : `${f.original_name} downloaded. Not checked: your browser can only hash on HTTPS.`);
       reload();
     } catch (e) {
-      toast.err(e.message);
+      if (e.code === "INTEGRITY_FAILED") {
+        setTampered((prev) => ({
+          ...prev,
+          [f.id]: { reason: e.reason, segment: e.segment, source: e.source, message: e.message },
+        }));
+        setIntegrityAlert({ file: f, error: e });
+        reload();
+      } else {
+        toast.err(e.message);
+      }
     } finally {
       setBusy((b) => {
         const { [f.id]: _, ...rest } = b;
@@ -269,9 +285,10 @@ export default function Files({ me }) {
           {visible.map((f) => {
             const k = KINDS[fileKind(f.original_name)];
             const mine = f.owner_id === me.id;
+            const bad = !!tampered[f.id];
             return (
-              <div key={f.id} role="listitem" className={openId === f.id ? "frow open" : "frow"} tabIndex={0} onClick={() => setOpenId(f.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(f.id)}>
-                <span className="fname"><span className="ficon" style={{ "--c": k.color }}><Icon name={k.icon} size={18} /></span><span className="ftext"><b>{f.original_name}</b><small>{k.label.replace(/s$/, "")} · {segCount(f)} {segCount(f) === 1 ? "segment" : "segments"}</small></span></span>
+              <div key={f.id} role="listitem" className={`${openId === f.id ? "frow open" : "frow"}${bad ? " tampered" : ""}`} tabIndex={0} onClick={() => setOpenId(f.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(f.id)}>
+                <span className="fname"><span className="ficon" style={{ "--c": bad ? "var(--danger)" : k.color }}><Icon name={bad ? "alert" : k.icon} size={18} /></span><span className="ftext"><span className="ftitle"><b>{f.original_name}</b>{bad && <span className="pill bad">Tampered</span>}</span><small>{k.label.replace(/s$/, "")} · {segCount(f)} {segCount(f) === 1 ? "segment" : "segments"}</small></span></span>
                 <span className="muted">{fmtSize(f.size)}</span>
                 <span className="owner"><Avatar name={f.owner_username} size={22} />{mine ? "you" : f.owner_username}</span>
                 <span className="muted" title={fmtDate(f.created_at)}>{timeAgo(f.created_at)}</span>
@@ -286,11 +303,12 @@ export default function Files({ me }) {
           {visible.map((f) => {
             const k = KINDS[fileKind(f.original_name)];
             const mine = f.owner_id === me.id;
+            const bad = !!tampered[f.id];
             return (
-              <div key={f.id} className="fcard" style={{ "--c": k.color }} tabIndex={0} onClick={() => setOpenId(f.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(f.id)}>
-                <span className="ficon big"><Icon name={k.icon} size={26} /></span>
+              <div key={f.id} className={bad ? "fcard tampered" : "fcard"} style={{ "--c": bad ? "var(--danger)" : k.color }} tabIndex={0} onClick={() => setOpenId(f.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(f.id)}>
+                <span className="ficon big"><Icon name={bad ? "alert" : k.icon} size={26} /></span>
                 <b title={f.original_name}>{f.original_name}</b>
-                <span className="muted small-text">{fmtSize(f.size)} · {timeAgo(f.created_at)}</span>
+                <span className="muted small-text">{fmtSize(f.size)} · {timeAgo(f.created_at)}{bad && <span className="pill bad">Tampered</span>}</span>
                 <div className="fcard-foot">
                   {mine ? <AvatarStack names={sharesFor(f.id).map((s) => s.shared_with_username)} /> : <span className="owner"><Avatar name={f.owner_username} size={22} />{f.owner_username}</span>}
                   <span className="ractions">{rowActions(f)}</span>
@@ -310,10 +328,23 @@ export default function Files({ me }) {
           transfers={transfers.filter((t) => t.file_id === open.id)}
           progress={busy[open.id]}
           verified={verified.has(open.id)}
+          tamperError={tampered[open.id]}
           onClose={() => setOpenId(null)}
           onDownload={() => download(open)}
           onDelete={() => remove(open)}
           onChanged={reload}
+        />
+      )}
+
+      {integrityAlert && (
+        <TamperDialog
+          alert={integrityAlert}
+          me={me}
+          onClose={() => setIntegrityAlert(null)}
+          onInspect={(f) => {
+            setIntegrityAlert(null);
+            setOpenId(f.id);
+          }}
         />
       )}
     </div>
@@ -363,13 +394,91 @@ function UploadItem({ u, onResume, onCancel }) {
           {u.total > 60 && <span className="muted small-text">{u.total} chunks</span>}
         </div>
       )}
-      {u.error && <div className="form-error" role="alert"><Icon name="alert" size={16} />{u.error} Your progress is kept. Choose Resume to continue.</div>}
+      {u.error && (
+        <div className="form-error" role="alert">
+          <Icon name="alert" size={16} />
+          <span>
+            {have.size > 0 && u.total > 0
+              ? `Upload paused — ${u.error} ${have.size} of ${u.total} chunks saved. Click Resume to continue.`
+              : `${u.error} Click Resume to try again.`}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
 
 // ---------- file detail drawer ----------
-function Drawer({ file, me, shares, transfers, progress, verified, onClose, onDownload, onDelete, onChanged }) {
+function describeIntegrityReason(err, totalSegments) {
+  if (!err) return "";
+  const segLabel = typeof err.segment === "number" ? `segment ${err.segment + 1} of ${totalSegments}` : null;
+  switch (err.reason) {
+    case "auth_failed":
+      return segLabel
+        ? `AES-256-GCM authentication tag failed on ${segLabel}`
+        : "AES-256-GCM authentication tag failed";
+    case "bad_header":
+      return "Encrypted file header is invalid or modified";
+    case "corrupt_header":
+      return segLabel ? `Corrupted segment header at ${segLabel}` : "Corrupted segment header";
+    case "truncated":
+      return segLabel ? `Encrypted file was truncated at ${segLabel}` : "File was truncated or incomplete";
+    case "size_mismatch":
+      return "Decrypted file size does not match the recorded size";
+    case "sha256_mismatch":
+      return "SHA-256 fingerprint does not match the original upload";
+    default:
+      return err.message || "Cryptographic integrity check failed";
+  }
+}
+
+function TamperDialog({ alert, me, onClose, onInspect }) {
+  const { file, error } = alert;
+  const mine = file.owner_id === me.id;
+  const totalSegs = segCount(file);
+  const checkDetail = describeIntegrityReason(error, totalSegs);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="scrim center-scrim" onClick={onClose}>
+      <div className="dialog tamper-dialog" role="alertdialog" aria-labelledby="tamper-title" aria-describedby="tamper-desc" onClick={(e) => e.stopPropagation()}>
+        <span className="dialog-icon danger"><Icon name="alert" size={22} /></span>
+        <h3 id="tamper-title">Download blocked - file tampering detected</h3>
+        <p id="tamper-desc" className="muted">
+          <strong>{file.original_name}</strong> failed cryptographic integrity verification. The stored file appears to have been modified or corrupted, so SecureShare blocked the download and saved nothing to your device.
+        </p>
+        <div className="tamper-details">
+          <div className="tamper-row">
+            <span className="muted small-text">Failed check</span>
+            <strong>{checkDetail}</strong>
+          </div>
+          <div className="tamper-row">
+            <span className="muted small-text">Protection</span>
+            <span>No tampered data was downloaded · Event logged to Activity</span>
+          </div>
+        </div>
+        <p className="muted small-text">
+          {mine
+            ? "Recommended: delete this damaged copy and re-upload the original file."
+            : `Recommended: ask ${file.owner_username} to re-upload an intact copy, or report this to an administrator.`}
+        </p>
+        <div className="dialog-actions">
+          <button className="btn ghost" onClick={() => onInspect(file)}>View file details</button>
+          <button className="btn danger-solid" autoFocus onClick={onClose}>Understood</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Drawer({ file, me, shares, transfers, progress, verified, tamperError, onClose, onDownload, onDelete, onChanged }) {
   const mine = file.owner_id === me.id;
   const k = KINDS[fileKind(file.original_name)];
   const [username, setUsername] = useState("");
@@ -448,7 +557,15 @@ function Drawer({ file, me, shares, transfers, progress, verified, onClose, onDo
             <div><span className="muted small-text">SHA-256 fingerprint</span><code>{file.sha256}</code></div>
             <CopyButton text={file.sha256} />
           </div>
-          {verified && <div className="pill ok wide-pill"><Icon name="shield" size={14} />Checked in this browser: the download matches this fingerprint</div>}
+          {tamperError && (
+            <div className="form-error" role="alert" style={{ margin: 0 }}>
+              <Icon name="alert" size={16} />
+              <span>
+                <strong>Integrity check failed:</strong> {describeIntegrityReason(tamperError, segs)}. Download was blocked to protect your device.
+              </span>
+            </div>
+          )}
+          {verified && !tamperError && <div className="pill ok wide-pill"><Icon name="shield" size={14} />Checked in this browser: the download matches this fingerprint</div>}
         </section>
 
         <section className="dsec">

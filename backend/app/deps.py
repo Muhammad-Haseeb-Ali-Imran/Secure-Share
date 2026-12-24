@@ -18,7 +18,7 @@ def get_current_user(
     if not data or "sub" not in data or data.get("typ") != "access":
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token")
     # Role comes from the database, not the token, so demotions/disables apply immediately.
-    user = db.query(User).filter(User.id == data["sub"], User.is_active == True).first()  # noqa: E712
+    user = db.query(User).filter(User.id == data["sub"], User.is_active == True).first()  
     if not user or not user.totp_enabled:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found or disabled")
     return user

@@ -150,7 +150,10 @@ SEGMENT = 1024 * 1024
 
 
 class DecryptionError(Exception):
-    pass
+    def __init__(self, message: str, *, segment: Optional[int] = None, reason: Optional[str] = None):
+        super().__init__(message)
+        self.segment = segment
+        self.reason = reason or message
 
 
 def _key() -> bytes:
@@ -186,26 +189,35 @@ def decrypt_stream(path: str) -> Iterator[bytes]:
     aes = AESGCM(_key())
     with open(path, "rb") as f:
         if f.read(len(MAGIC)) != MAGIC:
-            raise DecryptionError("bad file header")
+            raise DecryptionError("bad file header", reason="bad_header")
         index = 0
         while True:
             head = f.read(5)
             if not head:
-                raise DecryptionError("file truncated")
+                raise DecryptionError("file truncated", segment=index, reason="truncated")
             if len(head) < 5:
-                raise DecryptionError("corrupt segment header")
+                raise DecryptionError("corrupt segment header", segment=index, reason="corrupt_header")
             flag, ct_len = struct.unpack(">BI", head)
             nonce = f.read(12)
             ct = f.read(ct_len)
             if len(nonce) != 12 or len(ct) != ct_len:
-                raise DecryptionError("file truncated")
+                raise DecryptionError("file truncated", segment=index, reason="truncated")
             try:
                 yield aes.decrypt(nonce, ct, struct.pack(">QB", index, flag))
             except Exception:
-                raise DecryptionError("authentication failed")
+                raise DecryptionError("authentication failed", segment=index, reason="auth_failed")
             if flag == 1:
                 return
             index += 1
+
+
+def verify_encrypted_file(path: str, expected_size: Optional[int] = None) -> None:
+    """Verify every encrypted segment's header, length, AAD, and GCM tag before streaming."""
+    total = 0
+    for chunk in decrypt_stream(path):
+        total += len(chunk)
+    if expected_size is not None and total != expected_size:
+        raise DecryptionError("decrypted size mismatch", reason="size_mismatch")
 
 
 # ---------------- Filenames ----------------

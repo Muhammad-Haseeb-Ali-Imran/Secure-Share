@@ -48,7 +48,9 @@ async function request(path, { method = "GET", json, form } = {}) {
   try {
     res = await fetch(BASE + path, { method, headers, body });
   } catch {
-    throw new Error(`Cannot reach the server at ${BASE}. Is the backend running (and is its certificate trusted)?`);
+    const err = new Error(`Cannot reach the server at ${BASE}. Is the backend running (and is its certificate trusted)?`);
+    err.isNetworkError = true;
+    throw err;
   }
   if (res.status === 401 && token && !path.startsWith("/auth/login")) {
     onUnauthorized();
@@ -131,7 +133,13 @@ export async function uploadFile(file, state, onProgress) {
   }
 
   const total = Math.ceil(file.size / state.chunkSize);
-  const status = await request(`/files/upload/${state.sessionId}/status`);
+  let status;
+  try {
+    status = await request(`/files/upload/${state.sessionId}/status`);
+  } catch (e) {
+    if (e.isNetworkError) throw new Error("Connection interrupted while resuming.");
+    throw e;
+  }
   const have = new Set(status.received_indices);
   const emit = (stage) => onProgress({ stage, have: [...have], total, noHash: !state.sha });
   emit("sending");
@@ -153,12 +161,21 @@ export async function uploadFile(file, state, onProgress) {
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
       }
     }
-    if (lastErr) throw lastErr;
+    if (lastErr) {
+      if (lastErr.isNetworkError) throw new Error("Connection interrupted while uploading.");
+      throw lastErr;
+    }
     have.add(i);
     emit("sending");
   }
   emit("sealing");
-  const rec = await request(`/files/upload/${state.sessionId}/complete`, { method: "POST" });
+  let rec;
+  try {
+    rec = await request(`/files/upload/${state.sessionId}/complete`, { method: "POST" });
+  } catch (e) {
+    if (e.isNetworkError) throw new Error("Connection interrupted while finalizing.");
+    throw e;
+  }
   emit("done");
   return rec;
 }
@@ -170,12 +187,23 @@ export async function abortUpload(sessionId) {
 }
 
 // ---------- download with integrity check ----------
+export class IntegrityError extends Error {
+  constructor(message, { reason = "unknown", segment = null, source = "server" } = {}) {
+    super(message);
+    this.name = "IntegrityError";
+    this.code = "INTEGRITY_FAILED";
+    this.reason = reason;
+    this.segment = segment;
+    this.source = source;
+  }
+}
+
 export async function downloadFile(rec, onProgress) {
   let res;
   try {
     res = await fetch(`${BASE}/files/${rec.id}`, { headers: { Authorization: `Bearer ${token}` } });
   } catch {
-    throw new Error("Cannot reach the server");
+    throw new Error("Cannot reach the server. Check that the backend is running.");
   }
   if (res.status === 401) {
     onUnauthorized();
@@ -186,6 +214,13 @@ export async function downloadFile(rec, onProgress) {
     try {
       data = await res.json();
     } catch {}
+    if (data && data.code === "INTEGRITY_FAILED") {
+      throw new IntegrityError(data.detail || "File integrity check failed", {
+        reason: data.reason || "auth_failed",
+        segment: typeof data.segment === "number" ? data.segment : null,
+        source: "server",
+      });
+    }
     throw new Error(errorText(data, res.status));
   }
 
@@ -193,20 +228,34 @@ export async function downloadFile(rec, onProgress) {
   const reader = res.body.getReader();
   const parts = [];
   let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
-    got += value.length;
-    onProgress && onProgress(Math.min(1, got / total));
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      got += value.length;
+      onProgress && onProgress(Math.min(1, got / total));
+    }
+  } catch {
+    throw new Error("Download was interrupted before completing. The connection dropped or the server stopped the stream.");
   }
-  if (got !== rec.size) throw new Error("Download was cut short; the file is incomplete");
+  if (got !== rec.size) {
+    throw new IntegrityError("Download was incomplete — the received file size does not match the recorded size.", {
+      reason: "truncated",
+      source: "client",
+    });
+  }
 
   const blob = new Blob(parts, { type: rec.content_type });
   let verified = false;
   if (canHash()) {
     const actual = await sha256Hex(await blob.arrayBuffer());
-    if (actual !== rec.sha256) throw new Error("Integrity check FAILED: the file does not match its SHA-256");
+    if (actual !== rec.sha256) {
+      throw new IntegrityError("SHA-256 fingerprint mismatch — the downloaded file does not match its original checksum.", {
+        reason: "sha256_mismatch",
+        source: "client",
+      });
+    }
     verified = true;
   }
 

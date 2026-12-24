@@ -32,7 +32,7 @@ def update_user(user_id: str, payload: AdminUserUpdate, db: Session = Depends(ge
     log(db, admin.id, "admin_update_user", detail=f"user={u.username} active={u.is_active} role={u.role}")
     return u
 
-
+# retuurn all audit logs
 @router.get("/transfers", response_model=List[TransferOut])
 def all_transfers(limit: int = Query(200, ge=1, le=1000), db: Session = Depends(get_db),
                   admin: User = Depends(require_admin)):
